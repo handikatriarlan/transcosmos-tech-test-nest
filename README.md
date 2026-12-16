@@ -1,6 +1,30 @@
 # Task Management Platform API
 
-NestJS 12 REST API for the Task Management Platform. It handles cookie-session authentication, role-based access control, tasks, comments, and product event tracking.
+NestJS 12 REST API for the Task Management Platform. It provides cookie-session authentication, role-based access control, task and comment management, and product event tracking.
+
+## Repositories & Architecture
+
+| Component | Stack | Default URL | Repository |
+| --- | --- | --- | --- |
+| **Backend API** (this repo) | NestJS 12, TypeORM, PostgreSQL 18, Mongoose, MongoDB 8 | `http://localhost:3000` | [handikatriarlan/transcosmos-tech-test-nest](https://github.com/handikatriarlan/transcosmos-tech-test-nest) |
+| **Frontend Workspace (Folio)** | Next.js 16 (App Router), React 19, Tailwind CSS 4 | `http://localhost:3001` | [handikatriarlan/transcosmos-tech-test-next](https://github.com/handikatriarlan/transcosmos-tech-test-next) |
+
+```text
++-----------------------+       HTTP + Cookie (sid)        +-------------------------+
+|   Next.js Frontend    |  ----------------------------->  |      NestJS 12 API      |
+| http://localhost:3001 |  <-----------------------------  |  http://localhost:3000  |
++-----------------------+       JSON (/api/* + CSRF)       +------------+------------+
+                                                                        |
+                                           +----------------------------+----------------------------+
+                                           |                                                         |
+                                           v                                                         v
+                             +---------------------------+                             +---------------------------+
+                             |       PostgreSQL 18       |                             |         MongoDB 8         |
+                             |     127.0.0.1:5433        |                             |     127.0.0.1:27018       |
+                             | users, sessions,          |                             | events (append-only log)  |
+                             | tasks, comments           |                             |                           |
+                             +---------------------------+                             +---------------------------+
+```
 
 - **PostgreSQL 18** (TypeORM migrations) stores users, sessions, tasks, and comments.
 - **MongoDB 8** (Mongoose, append-only `events` collection) stores tracked product events.
@@ -8,29 +32,42 @@ NestJS 12 REST API for the Task Management Platform. It handles cookie-session a
 - **Validation**: Zod via `StandardSchemaValidationPipe`.
 - **Docs**: Swagger UI at `/docs`, OpenAPI JSON at `/docs-json`.
 
-The frontend lives in the sibling repository `../transcosmos-tech-test-next` and expects this API at `http://localhost:3000/api`.
+---
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) 1.4+ (the repo pins `bun@1.4.5`) and Node.js 26+ for compiled output.
-- Docker with Docker Compose.
-
-## Setup
+Verify your local toolchain before starting:
 
 ```bash
-bun install
-cp .env.example .env        # keep existing OBSERVE_* values if already linked
-docker compose up -d        # wait for both containers to become healthy
-bun run db:migrate
-bun run db:seed             # idempotent; safe to re-run
-bun run start:dev           # http://localhost:3000 (production: bun run build && bun run start:prod)
+bun --version             # Bun 1.4+ (repo pins bun@1.4.5)
+node --version            # Node.js 24+ / 26+ (for compiled output & migrations)
+docker compose version    # Docker + Docker Compose v2
 ```
 
-The Compose file runs Postgres on `127.0.0.1:5433` (database `taskplatform`) and Mongo on `127.0.0.1:27018` with `network_mode: host`, because bridge networking is unavailable in this environment and port 5432 is often already in use. The init script also creates `taskplatform_test` for the e2e suite. If your Docker host supports bridge networking, you can switch to port mappings `5433:5432` and `27018:27017` and drop `network_mode: host`.
+---
 
-Telemetry through `ObserveModule` is optional: when `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` are empty, nothing is sent. Do not overwrite existing keys in `.env`.
+## Step-by-Step Installation & Setup
 
-### Environment variables
+### 1. Clone both repositories
+
+Place both repositories side by side inside a workspace folder:
+
+```bash
+mkdir -p task-management-platform && cd task-management-platform
+
+git clone https://github.com/handikatriarlan/transcosmos-tech-test-nest.git
+git clone https://github.com/handikatriarlan/transcosmos-tech-test-next.git
+```
+
+### 2. Install backend dependencies & configure `.env`
+
+```bash
+cd transcosmos-tech-test-nest
+bun install
+cp .env.example .env        # Keep existing OBSERVE_* values if already linked
+```
+
+#### Environment variables
 
 | Variable | Default / example | Purpose |
 | --- | --- | --- |
@@ -44,17 +81,141 @@ Telemetry through `ObserveModule` is optional: when `OBSERVE_APP_KEY` and `OBSER
 | `SESSION_ABSOLUTE_TTL` | `14d` | Maximum session lifetime |
 | `SESSION_IDLE_TTL` | `3d` | Session idle expiry |
 | `SESSION_COOKIE_SECURE` | `false` | Set `true` behind HTTPS |
-| `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | empty | Optional NestJS Observe telemetry |
+| `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | empty | Optional NestJS Observe telemetry (disabled when empty) |
 
-## Seeded accounts
+### 3. Start PostgreSQL & MongoDB with Docker
 
-| Role | Name | Email | Password |
-| --- | --- | --- | --- |
-| `ADMIN` | Avery Admin | `admin@example.com` | `Admin123!` |
-| `MEMBER` | Morgan Member | `member@example.com` | `Member123!` |
-| `MEMBER` | Riley Member | `member2@example.com` | `Member123!` |
+```bash
+docker compose up -d
+docker compose ps           # Confirm both services report "(healthy)"
+```
 
-The seed also inserts four sample tasks and three comments on a fresh database. Public registration always creates a `MEMBER`.
+> **Linux vs. macOS / Windows Docker Desktop note:**
+> [docker-compose.yml](./docker-compose.yml) uses `network_mode: host` on ports `5433` (PostgreSQL) and `27018` (MongoDB) so containers avoid bridge/veth issues on Linux hosts and do not collide with a host PostgreSQL on `5432`. The init script ([docker/postgres/init.sql](./docker/postgres/init.sql)) also creates `taskplatform_test` for the e2e suite.
+>
+> On **macOS or Windows (Docker Desktop)**, `network_mode: host` may not expose container ports on `localhost`. If `localhost:5433` or `localhost:27018` is unreachable, remove `network_mode: host` from both services in `docker-compose.yml` and add standard port mappings (`5433:5433` for Postgres since it runs `-p 5433`, and `27018:27018` for Mongo since it runs `--port 27018`).
+
+To wipe all database volumes and start completely clean:
+
+```bash
+docker compose down -v && docker compose up -d
+```
+
+### 4. Run migrations & seed dummy data
+
+```bash
+bun run db:migrate
+bun run db:seed             # Idempotent: safe to run multiple times
+```
+
+### 5. Start the API server
+
+```bash
+# Development (watch mode, loads .env automatically)
+bun run start:dev
+
+# Or production build
+bun run build && bun run start:prod
+```
+
+### 6. Verify the server is healthy
+
+- **Health check**: open [http://localhost:3000/health](http://localhost:3000/health) or run:
+  ```bash
+  curl -s http://localhost:3000/health
+  ```
+  Expect `"status":"ok"` with both PostgreSQL and MongoDB reporting `"up"`.
+- **Swagger UI**: open [http://localhost:3000/docs](http://localhost:3000/docs) (OpenAPI JSON at [http://localhost:3000/docs-json](http://localhost:3000/docs-json)).
+
+Next, set up and start the frontend in `../transcosmos-tech-test-next` (see [transcosmos-tech-test-next](https://github.com/handikatriarlan/transcosmos-tech-test-next)).
+
+---
+
+## Dummy / Seeded Accounts & Sample Data
+
+Running `bun run db:seed` ([src/database/seed.ts](./src/database/seed.ts)) is idempotent: it ensures the 3 sample users exist, and when the `tasks` table is empty, inserts 4 sample tasks and 3 sample comments. Public registration (`POST /api/auth/register`) always creates a `MEMBER`.
+
+### Seeded accounts
+
+| Role | Name | Email | Password | What they see & can do |
+| --- | --- | --- | --- | --- |
+| `ADMIN` | Avery Admin | `admin@example.com` | `Admin123!` | Sees and manages all 4 seeded tasks, reads/posts comments on any task, and has exclusive access to `GET /api/events` & `GET /api/events/summary` |
+| `MEMBER` | Morgan Member | `member@example.com` | `Member123!` | Sees 2 seeded tasks (`Finalize Q1 launch checklist` as assignee, `Review onboarding copy` as creator & assignee); can change status on assigned tasks and edit/delete self-created tasks; `403` on `/api/events*` |
+| `MEMBER` | Riley Member | `member2@example.com` | `Member123!` | Sees 1 seeded task (`Audit workspace permissions` as assignee); can change `status` on that task only (`403` on non-visible tasks and `/api/events*`) |
+
+### Seeded tasks (4)
+
+| Title | Status | Priority | Creator | Assignee | Due date |
+| --- | --- | --- | --- | --- | --- |
+| `Finalize Q1 launch checklist` | `IN_PROGRESS` | `HIGH` | Avery Admin | Morgan Member | +3 days |
+| `Review onboarding copy` | `TODO` | `MEDIUM` | Morgan Member | Morgan Member | +7 days |
+| `Set up weekly metrics digest` | `DONE` | `LOW` | Avery Admin | Avery Admin | -2 days |
+| `Audit workspace permissions` | `TODO` | `HIGH` | Avery Admin | Riley Member | +1 day |
+
+### Seeded comments (3)
+
+| Task | Author | Content |
+| --- | --- | --- |
+| `Finalize Q1 launch checklist` | Morgan Member | `Draft is ready — I am validating the final two items today.` |
+| `Finalize Q1 launch checklist` | Avery Admin | `Great. Please flag anything that blocks the launch date.` |
+| `Review onboarding copy` | Morgan Member | `Removed jargon from the first paragraph; needs a final read.` |
+
+---
+
+## Quick API & Swagger Walkthrough
+
+### Using Swagger UI in the browser
+
+1. Open [http://localhost:3000/docs](http://localhost:3000/docs).
+2. Expand **`POST /api/auth/login`**, click **Try it out**, and execute with `{"email": "admin@example.com", "password": "Admin123!"}`.
+3. Your browser automatically stores the `sid` HttpOnly session cookie for `localhost:3000`, so all subsequent Swagger **Try it out** calls are authenticated as `Avery Admin`.
+
+### End-to-end `curl` walkthrough
+
+```bash
+# 1. Check API & database health
+curl -s http://localhost:3000/health
+
+# 2. Sign in as admin and save the session cookie
+curl -s -c /tmp/admin.cookies -H "Origin: http://localhost:3001" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@example.com","password":"Admin123!"}' \
+  http://localhost:3000/api/auth/login
+
+# 3. Verify current session
+curl -s -b /tmp/admin.cookies http://localhost:3000/api/auth/me
+
+# 4. List tasks & create a new task
+curl -s -b /tmp/admin.cookies "http://localhost:3000/api/tasks?page=1&limit=10"
+
+TASK_ID=$(curl -s -b /tmp/admin.cookies -H "Origin: http://localhost:3001" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Verify API walkthrough","description":"Created via curl","priority":"MEDIUM"}' \
+  http://localhost:3000/api/tasks | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.id)")
+
+# 5. Post a comment on the new task
+curl -s -b /tmp/admin.cookies -H "Origin: http://localhost:3001" \
+  -H "Content-Type: application/json" \
+  -d '{"content":"Smoke-tested task creation and commenting."}' \
+  "http://localhost:3000/api/tasks/${TASK_ID}/comments"
+
+# 6. Send a manual test_event (occurredAt must be a valid recent ISO timestamp)
+curl -s -b /tmp/admin.cookies -H "Origin: http://localhost:3001" \
+  -H "Content-Type: application/json" \
+  -d '{"eventName":"test_event","page":"/events","metadata":{"source":"curl"},"occurredAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
+  http://localhost:3000/api/events
+
+# 7. Read event logs and summary (ADMIN only)
+curl -s -b /tmp/admin.cookies "http://localhost:3000/api/events?limit=5"
+curl -s -b /tmp/admin.cookies "http://localhost:3000/api/events/summary"
+
+# 8. Log out and clean up temp cookie file
+curl -s -b /tmp/admin.cookies -H "Origin: http://localhost:3001" \
+  -X POST http://localhost:3000/api/auth/logout
+rm -f /tmp/admin.cookies
+```
+
+---
 
 ## Scripts
 
@@ -73,11 +234,13 @@ The seed also inserts four sample tasks and three comments on a fresh database. 
 
 Bun loads `.env` when running package scripts, so `bun run start:prod` picks it up automatically. If you invoke `node dist/main` outside Bun, provide the environment variables yourself.
 
-## API overview
+---
 
-Base URL: `http://localhost:3000/api` (health is outside the prefix). Errors use Nest's JSON error shape (`statusCode`, `message`, `error`); validation failures return `400`.
+## REST API Reference
 
-Authentication is cookie-based: `POST /auth/login` and `POST /auth/register` set the `sid` cookie. Browser clients must send `credentials: "include"`. Mutations are protected by Origin/Fetch-Metadata CSRF checks against `FRONTEND_ORIGIN`, so curl requests should send `-H "Origin: http://localhost:3001"`. Rate limits: auth login/register 10 requests/min, event ingestion 120 requests/min, default 120 requests/min.
+Base URL: `http://localhost:3000/api` (health and docs are outside the `/api` prefix). Errors use Nest's JSON error shape (`statusCode`, `message`, `error`); validation failures return `400`.
+
+Authentication is cookie-based: `POST /api/auth/login` and `POST /api/auth/register` set the `sid` cookie. Browser clients must send `credentials: "include"`. Mutations are protected by Origin/Fetch-Metadata CSRF checks against `FRONTEND_ORIGIN`, so `curl` requests with an `Origin` header should send `-H "Origin: http://localhost:3001"`. Rate limits: auth login/register 10 requests/min, event ingestion 120 requests/min, default 120 requests/min.
 
 | Area | Endpoint | Access | Notes |
 | --- | --- | --- | --- |
@@ -118,45 +281,39 @@ Fixed event names: `user_registered`, `user_logged_in`, `user_logged_out`, `page
 - `occurredAt` is an ISO datetime accepted between 30 days in the past and 5 minutes in the future.
 - Client-supplied `userId` or `role` cannot override the session identity; the server records `userId`, `role`, `userAgent`, and `receivedAt` itself.
 
-## Design decisions and trade-offs
+---
+
+## Design Decisions & Trade-offs
 
 - **PostgreSQL sessions** (`SessionStore`) keep sessions revocable and consistent with user roles loaded fresh per request; the trade-off is a database lookup per authenticated request.
 - **Separate PostgreSQL and MongoDB stores** match the workload split: relational integrity for tasks/comments/users, append-only flexible metadata for events. Events are best-effort; the frontend never blocks UI actions on tracking failures.
 - **CSRF via trusted Origin/Fetch Metadata** (`enableCsrfProtection`) instead of a separate token, so the Next client only needs `credentials: "include"`. Non-browser clients without an `Origin` header are allowed, as designed by Nest.
 - **Strict updates** (`strictObject`) reject typoed fields with `400`; creates strip unknown fields. The assignee status-only rule requires exactly one key (`status`).
-- **`network_mode: host` Compose** avoids bridge/veth issues on this host and uses non-default ports `5433` and `27018`; see Setup for switching to port mappings on other hosts.
+- **`network_mode: host` Compose** avoids bridge/veth issues on Linux hosts and uses non-default ports `5433` and `27018`; see Step 3 for switching to port mappings on macOS/Windows.
 - **No email verification, password reset, refresh tokens, or event retention jobs** — out of scope for this exercise.
 - **Mongo `events` has no TTL index**; the dashboard's date filters bound what is queried.
+
+---
 
 ## Testing
 
 ```bash
+bun run lint        # oxlint with type-aware rules
 bun run test        # unit tests (password hashing, schemas, policies)
 bun run test:e2e    # auth, tasks, comments, events e2e
-bun run lint
-bun run build
+bun run build       # compile TypeScript to dist/
 ```
 
 E2E tests run sequentially against `TEST_DATABASE_URL` and `TEST_MONGODB_URI`. The global setup migrates the test database and truncates tables before each suite; make sure Docker databases are up. Tests exercise real HTTP requests with Supertest (including CSRF/no-Origin behavior, cookies, and throttling), so expect rate-limit counters to reset with each test app instance.
 
-## Manual event verification
+---
 
-```bash
-# Sign in as admin (save cookie)
-curl -s -c /tmp/admin.cookies -H "Origin: http://localhost:3001" \
-  -H "Content-Type: application/json" \
-  -d '{"email":"admin@example.com","password":"Admin123!"}' \
-  http://localhost:3000/api/auth/login
+## Troubleshooting
 
-# Send a test event
-curl -s -b /tmp/admin.cookies -H "Origin: http://localhost:3001" \
-  -H "Content-Type: application/json" \
-  -d '{"eventName":"test_event","page":"/events","metadata":{"source":"curl"},"occurredAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
-  http://localhost:3000/api/events
-
-# Read events and summary (admin only)
-curl -s -b /tmp/admin.cookies "http://localhost:3000/api/events?limit=5"
-curl -s -b /tmp/admin.cookies "http://localhost:3000/api/events/summary"
-```
-
-Swagger UI at [http://localhost:3000/docs](http://localhost:3000/docs) documents the same contract.
+- **CORS / CSRF `403` or missing session cookie in the browser**: Always open the frontend at `http://localhost:3001` (not `http://127.0.0.1:3001`). `FRONTEND_ORIGIN` defaults to `http://localhost:3001`, and browser cookies + CORS origins treat `localhost` and `127.0.0.1` as different sites.
+- **Port `3000`, `5433`, or `27018` already in use**: Check running processes (`ss -tlnp` or `lsof -i :3000 -i :5433 -i :27018`) and stop conflicting services or adjust `PORT` / database ports in `.env` and `docker-compose.yml`.
+- **Database connection errors or stale schema**: Check `docker compose ps` to ensure both containers are `(healthy)`, then run `bun run db:migrate && bun run db:seed`. For a full reset:
+  ```bash
+  docker compose down -v && docker compose up -d && bun run db:migrate && bun run db:seed
+  ```
+- **E2E tests fail with missing `taskplatform_test` database**: That database is created by [docker/postgres/init.sql](./docker/postgres/init.sql) on first container initialization. If your volume pre-dated it, reset with `docker compose down -v && docker compose up -d`.
